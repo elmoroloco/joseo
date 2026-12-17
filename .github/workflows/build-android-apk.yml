@@ -1,0 +1,78 @@
+name: 📱 Compilar y Publicar APK ShareLock (Android)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'android/**'
+      - 'web/**'
+      - 'sync-android-assets.py'
+      - '.github/workflows/build-android-apk.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    name: Generar ShareLock-Pantalla.apk
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. Descargar código del repositorio
+        uses: actions/checkout@v4
+
+      - name: 2. Configurar Java JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: 3. Verificar Android SDK 34 y aceptar licencias
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n 1)
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: 4. Configurar Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: 5. Empaquetar la interfaz Web dentro de la APK
+        run: |
+          python3 sync-android-assets.py
+          ls -la android/app/src/main/assets/www
+
+      - name: 6. Compilar APK instalable (assembleDebug)
+        working-directory: android
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: 7. Verificar APK generada
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk ShareLock-Pantalla.apk
+          ls -lh ShareLock-Pantalla.apk
+
+      - name: 8. Subir APK como Artefacto de GitHub Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShareLock-Pantalla-APK
+          path: ShareLock-Pantalla.apk
+          retention-days: 30
+
+      - name: 9. Publicar descarga directa en GitHub Releases
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          name: ShareLock Pantalla APK (Última versión)
+          body: |
+            Descarga e instala **`ShareLock-Pantalla.apk`** en tu móvil o tablet Android.
+            - **Código flotante siempre visible estilo Bytello Share**: al minimizar o cerrar la app sigue saliendo la barra flotante con el código de 8 caracteres encima de otras apps.
+            - **Compartición en segundo plano cifrada (AES-GCM 256-bit)**: compatible con el mismo código de 8 caracteres de tu web y tu otra APK (`tutoria/v2`).
+            - **Conexión directa sin pedir aceptar**.
+          files: ShareLock-Pantalla.apk
+          make_latest: true

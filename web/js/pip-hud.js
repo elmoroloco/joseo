@@ -35,6 +35,10 @@
     return clean;
   }
 
+  function hasAndroidOverlay() {
+    return Boolean(global.AndroidBridge && typeof global.AndroidBridge.openFloatingOverlay === 'function');
+  }
+
   function isDocPipSupported() {
     return Boolean(global.documentPictureInPicture && typeof global.documentPictureInPicture.requestWindow === 'function');
   }
@@ -44,14 +48,23 @@
   }
 
   function isOpen() {
+    if (hasAndroidOverlay()) {
+      try { return Boolean(global.AndroidBridge.isFloatingOverlayVisible()); } catch (_) { return false; }
+    }
     if (docPipWin && !docPipWin.closed) return true;
     if (document.pictureInPictureElement && videoEl && document.pictureInPictureElement === videoEl) return true;
     return false;
   }
 
-  function notifyPipState() {
-    if (actions.onPipStateChange) actions.onPipStateChange(isOpen());
+  function notifyPipState(forcedState) {
+    if (actions.onPipStateChange) {
+      actions.onPipStateChange(typeof forcedState === 'boolean' ? forcedState : isOpen());
+    }
   }
+
+  global.__onAndroidOverlayState = function (visible) {
+    notifyPipState(Boolean(visible));
+  };
 
   // ===================== DOCUMENT PICTURE-IN-PICTURE (BYT-STYLE BAR) =====================
 
@@ -356,11 +369,20 @@
 
   function update(partial) {
     Object.assign(state, partial || {});
+    if (hasAndroidOverlay() && typeof global.AndroidBridge.syncFloatingState === 'function') {
+      try {
+        global.AndroidBridge.syncFloatingState(state.code || '', state.connState || 'waiting', Boolean(state.sharing));
+      } catch (_) {}
+    }
     renderDocPipContent();
     drawCanvasHud();
   }
 
   async function open() {
+    if (hasAndroidOverlay()) {
+      global.AndroidBridge.openFloatingOverlay(state.code || '', state.connState || 'waiting', Boolean(state.sharing));
+      return true;
+    }
     if (isDocPipSupported()) {
       return openDocumentPip();
     }
@@ -371,6 +393,11 @@
   }
 
   async function close() {
+    if (hasAndroidOverlay()) {
+      global.AndroidBridge.closeFloatingOverlay();
+      notifyPipState(false);
+      return;
+    }
     if (docPipWin && !docPipWin.closed) {
       docPipWin.close();
       docPipWin = null;
@@ -404,7 +431,7 @@
     close,
     toggle,
     isOpen,
-    isSupported: () => isDocPipSupported() || isVideoPipSupported(),
+    isSupported: () => hasAndroidOverlay() || isDocPipSupported() || isVideoPipSupported(),
     configure
   };
 })(window);

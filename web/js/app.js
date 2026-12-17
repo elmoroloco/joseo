@@ -634,7 +634,15 @@
     try {
       localStorage.setItem(STORAGE_AUTOPIP_KEY, chkAutoPip.checked ? '1' : '0');
     } catch (_) {}
+    if (window.AndroidBridge && typeof window.AndroidBridge.setKeepFloatingOnClose === 'function') {
+      try { window.AndroidBridge.setKeepFloatingOnClose(chkAutoPip.checked); } catch (_) {}
+    }
   });
+
+  if (window.AndroidBridge && typeof window.AndroidBridge.setKeepFloatingOnClose === 'function') {
+    try { window.AndroidBridge.setKeepFloatingOnClose(chkAutoPip.checked); } catch (_) {}
+    updatePipButtons(PipHud.isOpen());
+  }
 
   // Capturas modal
   btnClearSnaps.addEventListener('click', () => {

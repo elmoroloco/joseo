@@ -43,6 +43,48 @@
   let localVideoRef = null;
   let lastFrameSentAt = 0;
 
+  // Puente nativo Android APK (MediaProjection en segundo plano)
+  let nativeCanvas = null;
+  let nativeCtx = null;
+  let isAndroidNativeCapturing = false;
+
+  function hasNativeAndroidBridge() {
+    return Boolean(global.AndroidBridge && typeof global.AndroidBridge.startScreenCapture === 'function');
+  }
+
+  function syncNativeRoomCode(code) {
+    if (hasNativeAndroidBridge() && typeof global.AndroidBridge.setRoomCode === 'function') {
+      try {
+        global.AndroidBridge.setRoomCode(code || '', clientId);
+      } catch (_) {}
+    }
+  }
+
+  if (typeof global !== 'undefined') {
+    global.__onAndroidNativeFrame = function (base64Jpeg) {
+      if (!nativeCanvas) {
+        nativeCanvas = document.createElement('canvas');
+        nativeCanvas.width = 720;
+        nativeCanvas.height = 1280;
+        nativeCtx = nativeCanvas.getContext('2d');
+      }
+      const img = new Image();
+      img.onload = () => {
+        if (nativeCanvas.width !== img.width || nativeCanvas.height !== img.height) {
+          nativeCanvas.width = img.width;
+          nativeCanvas.height = img.height;
+        }
+        nativeCtx.drawImage(img, 0, 0);
+      };
+      img.src = 'data:image/jpeg;base64,' + base64Jpeg;
+    };
+
+    global.__onAndroidCaptureStopped = function () {
+      isAndroidNativeCapturing = false;
+      stopScreenShare(true);
+    };
+  }
+
   const handlers = {
     onStatusChange: null,     // ({ state, label, code, broker, peerConnected })
     onLiveFrame: null,        // ({ dataUrl, sender })
@@ -314,6 +356,15 @@
 
   function disconnectSync() {
     stopLiveFrameLoop();
+    // En la APK nativa, si el servicio de fondo está capturando pantalla, no enviar bye al cerrar la actividad
+    if (isAndroidNativeCapturing) {
+      if (mqttClient) {
+        try { mqttClient.end(true); } catch (_) {}
+      }
+      mqttClient = null;
+      preEncryptedBye = null;
+      return;
+    }
     if (mqttClient && mqttClient.connected && roomTopic && preEncryptedBye) {
       try {
         mqttClient.publish(roomTopic, preEncryptedBye, { qos: 0 });
@@ -340,6 +391,7 @@
     peerConnected = false;
     roomTopic = await deriveRoomTopic(clean);
     await deriveAesKey(clean); // Precalentar clave AES-GCM
+    syncNativeRoomCode(clean);
 
     emitStatus('connecting', `Conectando a sala ${clean}...`);
 
@@ -552,6 +604,8 @@
 
   function startLiveFrameLoop() {
     stopLiveFrameLoop();
+    // En la APK nativa, ScreenCaptureService ya envía live-frame cifrado en segundo plano
+    if (isAndroidNativeCapturing) return;
     if (!localStream) return;
     liveTimer = setInterval(pushSingleLiveFrame, LIVE_FRAME_INTERVAL_MS);
   }
@@ -564,8 +618,30 @@
   }
 
   async function startScreenShare() {
+    // 1. Dentro de la APK Android nativa: usar MediaProjection (sigue compartiendo al cerrar/minimizar)
+    if (hasNativeAndroidBridge()) {
+      if (!nativeCanvas) {
+        nativeCanvas = document.createElement('canvas');
+        nativeCanvas.width = 720;
+        nativeCanvas.height = 1280;
+        nativeCtx = nativeCanvas.getContext('2d');
+        nativeCtx.fillStyle = '#090d1a';
+        nativeCtx.fillRect(0, 0, nativeCanvas.width, nativeCanvas.height);
+      }
+      isAndroidNativeCapturing = true;
+      if (typeof global.AndroidBridge.startScreenCaptureWithRoom === 'function') {
+        global.AndroidBridge.startScreenCaptureWithRoom(roomCode || '', clientId);
+      } else {
+        global.AndroidBridge.startScreenCapture();
+      }
+      localStream = nativeCanvas.captureStream(10);
+      if (handlers.onLocalStream) handlers.onLocalStream(localStream);
+      return localStream;
+    }
+
+    // 2. Navegador Web en PC (sin instalar nada: getDisplayMedia)
     if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-      throw new Error('Tu navegador no soporta getDisplayMedia para compartir pestaña/pantalla.');
+      throw new Error('Tu navegador no soporta getDisplayMedia. En Android usa la APK de ShareLock.');
     }
 
     const stream = await navigator.mediaDevices.getDisplayMedia({
@@ -594,8 +670,14 @@
     return localStream;
   }
 
-  function stopScreenShare() {
+  function stopScreenShare(fromNative = false) {
     stopLiveFrameLoop();
+    if (hasNativeAndroidBridge() && isAndroidNativeCapturing && !fromNative) {
+      try {
+        global.AndroidBridge.stopScreenCapture();
+      } catch (_) {}
+      isAndroidNativeCapturing = false;
+    }
     if (localStream) {
       localStream.getTracks().forEach((t) => {
         try { t.stop(); } catch (_) {}
