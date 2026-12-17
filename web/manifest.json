@@ -1,0 +1,17 @@
+{
+  "name": "ShareLock — Pantalla Cifrada",
+  "short_name": "ShareLock",
+  "description": "Compartición de pantalla cifrada extremo a extremo (AES-GCM 256-bit) sobre MQTT WSS compatible con TutorIA Web y APK.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

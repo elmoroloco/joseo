@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b1120" />
+  <title>ShareLock — Pantalla Cifrada E2EE</title>
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js" defer onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js'"></script>
+  <script src="js/protocol.js" defer></script>
+  <script src="js/pip-hud.js" defer></script>
+  <script src="js/cropper.js" defer></script>
+  <script src="js/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="icons/icon.svg" alt="ShareLock" class="brand-icon" />
+      <div>
+        <h1>ShareLock</h1>
+        <p class="subtitle">Pantalla compartida cifrada AES-GCM 256-bit • Compatible Web y APK</p>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div id="headerStatusBadge" class="status-pill waiting">
+        <span id="headerStatusDot" class="dot waiting"></span>
+        <span id="headerStatusText">Iniciando sala...</span>
+      </div>
+      <button id="btnTopPip" class="btn btn-ghost btn-sm" title="Abrir ventana flotante con el código siempre visible (estilo Bytello Share)">
+        📌 Código flotante
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- ==================== PANEL IZQUIERDO: VISOR Y COMPARTICIÓN ==================== -->
+    <section class="panel left-panel">
+      <div class="viewer-toolbar">
+        <div class="segmented" role="tablist" aria-label="Selector de pantalla">
+          <button id="tabLocal" class="seg-btn active" role="tab" aria-selected="true">
+            🖥️ Mi pestaña compartida
+          </button>
+          <button id="tabRemote" class="seg-btn" role="tab" aria-selected="false">
+            <span id="remoteLiveDot" class="live-dot"></span>
+            📡 Pantalla recibida (EN VIVO)
+          </button>
+        </div>
+
+        <div class="toolbar-actions">
+          <button id="btnCropToggle" class="btn btn-secondary btn-sm" title="Recortar una zona de la imagen actual">
+            ✂️ Recortar zona
+          </button>
+          <button id="btnRequestSnapshot" class="btn btn-secondary btn-sm" title="Pedir captura nítida bajo demanda al otro dispositivo">
+            📸 Pedir captura remota
+          </button>
+          <button id="btnFullscreen" class="btn btn-secondary btn-sm" title="Pantalla completa">
+            ⛶ Pantalla completa
+          </button>
+        </div>
+      </div>
+
+      <!-- Barra contextual de recorte (visible solo en modo recorte) -->
+      <div id="cropToolbar" class="crop-bar hidden">
+        <span>✂️ Arrastra sobre la imagen para marcar una zona</span>
+        <div class="crop-bar-actions">
+          <button id="btnSaveCrop" class="btn btn-primary btn-xs" disabled>💾 Guardar recorte</button>
+          <button id="btnDownloadCrop" class="btn btn-secondary btn-xs" disabled>⬇️ Descargar</button>
+          <button id="btnClearCrop" class="btn btn-ghost btn-xs">Limpiar</button>
+        </div>
+      </div>
+
+      <!-- Escenario del visor -->
+      <div id="viewerStage" class="viewer-stage">
+        <video id="localVideo" class="stage-media" autoplay playsinline muted></video>
+        <img id="remoteImage" class="stage-media hidden-layer" alt="Pantalla recibida en vivo" />
+        <canvas id="cropCanvas" class="crop-canvas"></canvas>
+
+        <!-- Estado vacío -->
+        <div id="stageEmpty" class="stage-empty">
+          <div class="empty-icon">🖥️</div>
+          <h2 id="emptyTitle">Listo para compartir o recibir pantalla</h2>
+          <p id="emptyDesc">
+            Pulsa <strong>“Compartir mi pestaña/pantalla”</strong> abajo o introduce este mismo código de 8 caracteres en tu otra web o APK para conectar al instante sin aceptar nada.
+          </p>
+          <div class="empty-code-chip">
+            <span>Código activo:</span>
+            <strong id="emptyRoomCode">--------</strong>
+          </div>
+        </div>
+
+        <!-- Indicador flotante visible con el código de sala actual mientras se comparte -->
+        <div id="floatingSharePill" class="floating-share-pill hidden" aria-live="polite">
+          <div class="fsp-left">
+            <span class="fsp-rec">● COMPARTIENDO</span>
+            <span class="fsp-sep">|</span>
+            <span class="fsp-label">Sala:</span>
+            <strong id="floatingPillCode" class="fsp-code">--------</strong>
+          </div>
+          <div class="fsp-actions">
+            <button id="btnPillCopy" class="fsp-btn" title="Copiar código">📋</button>
+            <button id="btnPillPip" class="fsp-btn" title="Sacar código flotante encima de otras ventanas">📌</button>
+            <button id="btnPillStop" class="fsp-btn fsp-stop" title="Detener compartición">⏹️</button>
+          </div>
+        </div>
+
+        <!-- Indicador discreto de modo EN VIVO cuando vemos pantalla remota -->
+        <div id="remoteOverlayBadge" class="remote-overlay-badge hidden">
+          <span class="dot online"></span>
+          <span>EN VIVO • E2EE</span>
+          <span id="remoteFrameMeta"></span>
+        </div>
+      </div>
+
+      <!-- Controles principales inferiores del panel izquierdo -->
+      <div class="share-cta-bar">
+        <div class="cta-buttons">
+          <button id="btnShareScreen" class="btn btn-cta">
+            🖥️ Compartir mi pestaña / pantalla
+          </button>
+          <button id="btnSwitchTab" class="btn btn-secondary hidden">
+            🔄 Cambiar pestaña
+          </button>
+        </div>
+        <div class="stream-metrics">
+          <span id="metricStatus">Sin transmisión local</span>
+          <span id="metricDetail">960px • JPEG 0.62 • 850ms</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== PANEL DERECHO: SALA CIFRADA Y FLOATING CODE ==================== -->
+    <aside class="panel right-panel">
+      <!-- Tarjeta Código de Sala -->
+      <div class="card room-card">
+        <div class="card-header">
+          <h2>🔐 Sala Cifrada (8 caracteres)</h2>
+          <span class="badge-e2e">AES-GCM 256</span>
+        </div>
+
+        <div class="code-box" id="codeDisplayBox" title="Haz clic para copiar el código de sala">
+          <div id="roomCodeBig" class="room-code-big">---- ----</div>
+          <div class="code-sub">
+            <span id="connStatusInline" class="conn-inline waiting">
+              <span id="connDotInline" class="dot waiting"></span>
+              <span id="connTextInline">Conectando...</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="code-actions-grid">
+          <button id="btnCopyCode" class="btn btn-primary">📋 Copiar código</button>
+          <button id="btnGenerateCode" class="btn btn-secondary">🔄 Generar nuevo</button>
+        </div>
+
+        <div class="code-actions-secondary">
+          <button id="btnCopyLink" class="btn btn-ghost btn-sm full-width">🔗 Copiar enlace directo con esta sala</button>
+        </div>
+
+        <hr class="divider" />
+
+        <form id="joinForm" class="join-form" autocomplete="off">
+          <label for="joinCodeInput">Unirse a una sala existente</label>
+          <div class="join-row">
+            <input
+              id="joinCodeInput"
+              type="text"
+              maxlength="12"
+              placeholder="Ej: A7K9M2P4"
+              spellcheck="false"
+              autocapitalize="characters"
+            />
+            <button type="submit" class="btn btn-primary">Unirse</button>
+          </div>
+          <small class="help-text">
+            Caracteres válidos: A-Z (sin I ni O) y 2-9. Conexión directa sin pedir aceptar.
+          </small>
+        </form>
+
+        <div class="meta-grid">
+          <div class="meta-item">
+            <span class="meta-label">Broker WSS</span>
+            <strong id="metaBroker">—</strong>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Aceptación</span>
+            <strong class="ok-text">Automática</strong>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Protocolo</span>
+            <strong>tutoria/v2</strong>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Cifrado</span>
+            <strong class="ok-text">E2EE v2</strong>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tarjeta Modo Flotante estilo Bytello Share -->
+      <div class="card pip-card">
+        <div class="card-header">
+          <h2>📌 Código siempre visible (Bytello)</h2>
+          <span id="pipStateChip" class="chip-off">Cerrado</span>
+        </div>
+        <p class="card-desc">
+          Mantiene el código de sala flotando encima de otras pestañas y programas incluso cuando minimices la ventana, y conserva el mismo código al cerrar y reabrir la app.
+        </p>
+        <button id="btnTogglePip" class="btn btn-accent full-width">
+          📌 Abrir ventana flotante con código
+        </button>
+        <div class="toggles">
+          <label class="toggle-row">
+            <input type="checkbox" id="chkAutoPip" checked />
+            <span>Abrir ventana flotante automáticamente al compartir</span>
+          </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="chkRememberCode" checked />
+            <span>Mantener el mismo código al cerrar y volver a abrir</span>
+          </label>
+        </div>
+        <div id="httpsWarning" class="warning-box hidden">
+          ⚠️ Estás en HTTP no seguro. Para usar cifrado <code>crypto.subtle</code> y captura <code>getDisplayMedia</code> en otro equipo, abre la web mediante <strong>HTTPS</strong> (GitHub Pages) o <code>localhost</code>.
+        </div>
+      </div>
+
+      <!-- Tarjeta Capturas nítidas y Recortes -->
+      <div class="card snaps-card">
+        <div class="card-header">
+          <h2>🖼️ Capturas y Recortes</h2>
+          <button id="btnClearSnaps" class="btn btn-ghost btn-xs hidden">Vaciar</button>
+        </div>
+        <div id="snapsEmpty" class="snaps-empty">
+          Aquí aparecerán las capturas nítidas remotas (<code>snapshot-frame</code>) y los recortes que hagas.
+        </div>
+        <div id="snapsList" class="snaps-list"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Modal para ver captura en grande -->
+  <div id="snapModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="snapModalBackdrop"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <strong id="snapModalTitle">Captura</strong>
+        <div class="modal-actions">
+          <button id="btnModalDownload" class="btn btn-primary btn-sm">⬇️ Descargar</button>
+          <button id="btnModalClose" class="btn btn-ghost btn-sm">✕</button>
+        </div>
+      </div>
+      <img id="snapModalImg" alt="Vista ampliada de captura" />
+    </div>
+  </div>
+
+  <!-- Toast de notificaciones -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+</body>
+</html>
